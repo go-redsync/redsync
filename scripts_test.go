@@ -14,6 +14,8 @@ func TestScripts_Hash(t *testing.T) {
 	testScriptHash(t, "deleteScript", deleteScript)
 	testScriptHash(t, "touchWithSetNXScript", touchWithSetNXScript)
 	testScriptHash(t, "touchScript", touchScript)
+	testScriptHash(t, "acquireWithTTLScript", acquireWithTTLScript)
+	testScriptHash(t, "deleteAndNotifyScript", deleteAndNotifyScript)
 }
 
 func testScriptHash(t *testing.T, name string, script *redis.Script) {
