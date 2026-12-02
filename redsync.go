@@ -80,6 +80,15 @@ func WithTries(tries int) Option {
 	})
 }
 
+// WithTTLOnTaken makes a failed acquire report the remaining lease of the lock: ErrTaken.TTLs and
+// ErrNodeTaken.TTL. The acquire is then one Lua script instead of SET NX. The retry loop of Lock is unchanged: it
+// does not use the lease. The lease is for callers that do their own waiting (for example, until the lease ends).
+func WithTTLOnTaken() Option {
+	return OptionFunc(func(m *Mutex) {
+		m.ttlOnTaken = true
+	})
+}
+
 // WithRetryDelay can be used to set the amount of time to wait between retries.
 // The default value is rand(50ms, 250ms).
 func WithRetryDelay(delay time.Duration) Option {
