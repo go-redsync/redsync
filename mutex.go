@@ -34,7 +34,8 @@ type Mutex struct {
 	failFast      bool
 	setNXOnExtend bool
 
-	ttlOnTaken bool
+	ttlOnTaken      bool
+	notifyOnRelease bool
 
 	pools []redis.Pool
 }
@@ -259,7 +260,11 @@ func (m *Mutex) release(ctx context.Context, pool redis.Pool, value string) (boo
 		return false, err
 	}
 	defer conn.Close()
-	status, err := conn.Eval(deleteScript, m.name, value)
+	script, args := deleteScript, []any{m.name, value}
+	if m.notifyOnRelease {
+		script, args = deleteAndNotifyScript, append(args, redis.ReleaseChannel(m.name))
+	}
+	status, err := conn.Eval(script, args...)
 	if err != nil {
 		return false, err
 	}

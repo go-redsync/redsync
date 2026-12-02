@@ -89,6 +89,21 @@ func WithTTLOnTaken() Option {
 	})
 }
 
+// WithNotifyOnRelease makes Unlock announce the release: the unlock script publishes an empty message on
+// redis.ReleaseChannel(name), in the same script that deletes the key, so the release and its announcement are
+// atomic. It announces only when it actually deletes the key: an Unlock of a key owned by another value, or
+// already expired, announces nothing. The script announces whenever it actually deletes the key. That includes
+// the clean-up of a failed Lock attempt that had taken a minority of nodes (several pools): the waiters are woken
+// to try again at once, so a waiter that listens should add jitter or a small random delay before retrying.
+// The retry loop of redsync does not listen for announcements: the option is for callers that wait on their own.
+// The announcement is sent by the holder, so waiters only hear holders that use this option too. It needs
+// permission to PUBLISH on redis.ReleaseChannel(name) when Redis uses ACLs.
+func WithNotifyOnRelease() Option {
+	return OptionFunc(func(m *Mutex) {
+		m.notifyOnRelease = true
+	})
+}
+
 // WithRetryDelay can be used to set the amount of time to wait between retries.
 // The default value is rand(50ms, 250ms).
 func WithRetryDelay(delay time.Duration) Option {
