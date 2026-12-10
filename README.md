@@ -67,6 +67,28 @@ func main() {
 }
 ```
 
+## Reporting the lease and announcing a release
+
+Two options help a caller that writes its own retry loop. The retry loop of redsync itself (`Lock`, `LockContext`) is unchanged: it uses neither of them.
+
+`WithTTLOnTaken()` makes a failed acquire report how much lease the lock has left. The acquire is then one Lua script instead of `SET NX`. `ErrTaken.TTLs` holds the remaining lease of each taken node, in the order of `ErrTaken.Nodes` (`ErrNodeTaken.TTL` is the lease of one node). It is nil when the option is off, and also when any one taken node did not report a lease (for example, a key without an expiry), even if the others did.
+
+```go
+mutex := rs.NewMutex("name", redsync.WithTTLOnTaken(), redsync.WithTries(1))
+if err := mutex.TryLock(); err != nil {
+	var taken *redsync.ErrTaken
+	if errors.As(err, &taken) && len(taken.TTLs) > 0 {
+		// The lock is held; the earliest lease ends in slices.Min(taken.TTLs).
+		wait := slices.Min(taken.TTLs)
+		_ = wait
+	}
+}
+```
+
+`WithNotifyOnRelease()` makes `Unlock` publish an empty message on the channel `redis.ReleaseChannel(name)`, in the same Lua script that deletes the key. It publishes only when the script actually deletes the key: an unlock of a key that belongs to another value, or has already expired, announces nothing. The script announces whenever it actually deletes the key, which includes the clean-up of a failed `Lock` attempt that had taken a minority of nodes (several pools): the waiters are woken to try again at once, so a waiter that listens should add jitter or a small random delay before retrying. The holder must use the option for waiters to hear it. If your Redis uses ACLs, it needs PUBLISH permission on `redsync:released:*`; a denied PUBLISH makes the unlock script fail.
+
+A waiter should subscribe to the channel BEFORE it checks the lock again, so that a release between the check and the subscription is not missed. It should also keep a timer (for example, the lease reported by `WithTTLOnTaken`), because announcements are lost when a connection drops, and a holder that crashes announces nothing.
+
 ## Contributing
 
 Contributions are welcome.

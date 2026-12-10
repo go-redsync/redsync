@@ -38,3 +38,9 @@ type Script struct {
 func NewScript(keyCount int, src, hash string) *Script {
 	return &Script{keyCount, src, hash}
 }
+
+// ReleaseChannel is the pub/sub channel on which the release of the mutex called name is announced. The
+// unlock script of a mutex WithNotifyOnRelease publishes to it; whoever waits for the release subscribes to it.
+// The name is a protocol shared by every process that takes the mutex (publisher and subscribers): changing the
+// prefix breaks mixed-version fleets.
+func ReleaseChannel(name string) string { return "redsync:released:" + name }

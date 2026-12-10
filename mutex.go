@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/go-redsync/redsync/v4/redis"
@@ -32,6 +33,9 @@ type Mutex struct {
 	shuffle       bool
 	failFast      bool
 	setNXOnExtend bool
+
+	ttlOnTaken      bool
+	notifyOnRelease bool
 
 	pools []redis.Pool
 }
@@ -218,17 +222,36 @@ func genValue() (string, error) {
 	return base64.StdEncoding.EncodeToString(b), nil
 }
 
+// errTakenTTL is how acquire tells actOnPoolsAsync that the node is taken and has this much lease left.
+type errTakenTTL struct{ ttl time.Duration }
+
+func (e *errTakenTTL) Error() string { return fmt.Sprintf("lock taken, %s of lease left", e.ttl) }
+
 func (m *Mutex) acquire(ctx context.Context, pool redis.Pool, value string) (bool, error) {
 	conn, err := pool.Get(ctx)
 	if err != nil {
 		return false, err
 	}
 	defer conn.Close()
-	reply, err := conn.SetNX(m.name, value, m.expiry)
+	if !m.ttlOnTaken {
+		return conn.SetNX(m.name, value, m.expiry)
+	}
+	reply, err := conn.Eval(acquireWithTTLScript, m.name, value, int(m.expiry/time.Millisecond))
 	if err != nil {
 		return false, err
 	}
-	return reply, nil
+	status, ok := reply.(int64)
+	if !ok {
+		return false, fmt.Errorf("redsync: unexpected reply %v (%T) from the acquire script", reply, reply)
+	}
+	switch {
+	case status == -1:
+		return true, nil
+	case status >= 0:
+		return false, &errTakenTTL{ttl: time.Duration(status) * time.Millisecond}
+	default: // -2 (or any other negative status): taken, no lease to report
+		return false, nil
+	}
 }
 
 func (m *Mutex) release(ctx context.Context, pool redis.Pool, value string) (bool, error) {
@@ -237,7 +260,11 @@ func (m *Mutex) release(ctx context.Context, pool redis.Pool, value string) (boo
 		return false, err
 	}
 	defer conn.Close()
-	status, err := conn.Eval(deleteScript, m.name, value)
+	script, args := deleteScript, []any{m.name, value}
+	if m.notifyOnRelease {
+		script, args = deleteAndNotifyScript, append(args, redis.ReleaseChannel(m.name))
+	}
+	status, err := conn.Eval(script, args...)
 	if err != nil {
 		return false, err
 	}
@@ -283,21 +310,37 @@ func (m *Mutex) actOnPoolsAsync(actFn func(redis.Pool) (bool, error)) (int, erro
 	}
 
 	var (
-		n     = 0
-		taken []int
-		err   error
+		n          = 0
+		taken      []int
+		ttls       []time.Duration
+		ttlMissing bool
+		err        error
 	)
+	takenErr := func() *ErrTaken {
+		e := &ErrTaken{Nodes: taken}
+		if !ttlMissing {
+			e.TTLs = ttls
+		}
+		return e
+	}
 
 	for range m.pools {
 		r := <-ch
+		var lease *errTakenTTL
 		if r.statusOK {
 			n++
 		} else if r.err == ErrLockAlreadyExpired {
 			err = errors.Join(err, ErrLockAlreadyExpired)
+		} else if errors.As(r.err, &lease) {
+			taken = append(taken, r.node)
+			ttl := lease.ttl
+			ttls = append(ttls, ttl)
+			err = errors.Join(err, &ErrNodeTaken{Node: r.node, TTL: &ttl})
 		} else if r.err != nil {
 			err = errors.Join(err, &RedisError{Node: r.node, Err: r.err})
 		} else {
 			taken = append(taken, r.node)
+			ttlMissing = true
 			err = errors.Join(err, &ErrNodeTaken{Node: r.node})
 		}
 
@@ -309,13 +352,13 @@ func (m *Mutex) actOnPoolsAsync(actFn func(redis.Pool) (bool, error)) (int, erro
 
 			// fail fast
 			if len(taken) >= m.quorum {
-				return n, &ErrTaken{Nodes: taken}
+				return n, takenErr()
 			}
 		}
 	}
 
 	if len(taken) >= m.quorum {
-		return n, &ErrTaken{Nodes: taken}
+		return n, takenErr()
 	}
 	return n, err
 }
