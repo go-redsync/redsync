@@ -427,3 +427,67 @@ func assertAcquired(ctx context.Context, t *testing.T, pools []redis.Pool, mutex
 		t.Fatalf("Expected n >= %d, got %d", mutex.quorum, n)
 	}
 }
+
+// cancelAfterSetNXPool cancels a context right after SetNX succeeds, which
+// simulates the caller giving up while an acquire attempt is in flight. When
+// fail is set, SetNX does nothing and reports the cancellation instead.
+type cancelAfterSetNXPool struct {
+	redis.Pool
+	cancel context.CancelFunc
+	fail   bool
+}
+
+func (p *cancelAfterSetNXPool) Get(ctx context.Context) (redis.Conn, error) {
+	conn, err := p.Pool.Get(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &cancelAfterSetNXConn{Conn: conn, cancel: p.cancel, fail: p.fail}, nil
+}
+
+type cancelAfterSetNXConn struct {
+	redis.Conn
+	cancel context.CancelFunc
+	fail   bool
+}
+
+func (c *cancelAfterSetNXConn) SetNX(name string, value string, expiry time.Duration) (bool, error) {
+	if c.fail {
+		return false, context.Canceled
+	}
+	ok, err := c.Conn.SetNX(name, value, expiry)
+	c.cancel()
+	return ok, err
+}
+
+func TestLockContextCanceledReleasesPartialLocks(t *testing.T) {
+	for k, v := range makeCases(3) {
+		t.Run(k, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			pools := make([]redis.Pool, len(v.pools))
+			for i, p := range v.pools {
+				pools[i] = &cancelAfterSetNXPool{Pool: p, cancel: cancel, fail: i != 0}
+			}
+			mutex := newTestMutexes(pools, k+"-test-cancel", 1)[0]
+
+			if err := mutex.LockContext(ctx); err == nil {
+				t.Fatalf("expected LockContext to fail after its context was canceled")
+			}
+
+			for i, p := range v.pools {
+				conn, err := p.Get(context.Background())
+				if err != nil {
+					t.Fatal(err)
+				}
+				val, err := conn.Get(mutex.name)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if val != "" {
+					t.Fatalf("pool %d still holds the key %q after a failed LockContext", i, mutex.name)
+				}
+			}
+		})
+	}
+}
