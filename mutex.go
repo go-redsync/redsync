@@ -119,7 +119,9 @@ func (m *Mutex) lockContext(ctx context.Context, tries int) error {
 			return nil
 		}
 		_, _ = func() (int, error) {
-			ctx, cancel := context.WithTimeout(ctx, time.Duration(int64(float64(m.expiry)*m.timeoutFactor)))
+			// Release even if ctx was canceled, otherwise nodes that were
+			// already acquired stay locked until they expire.
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Duration(int64(float64(m.expiry)*m.timeoutFactor)))
 			defer cancel()
 			return m.actOnPoolsAsync(func(pool redis.Pool) (bool, error) {
 				return m.release(ctx, pool, value)
