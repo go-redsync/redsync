@@ -67,9 +67,9 @@ func (c *conn) Eval(script *redsyncredis.Script, keysAndArgs ...any) (any, error
 }
 
 func (c *conn) ScriptLoad(script *redsyncredis.Script) error {
-	v, err := c.delegate.Do("SCRIPT", "LOAD", script.Src)
+	hash, err := redis.String(c.delegate.Do("SCRIPT", "LOAD", script.Src))
 	if err == nil {
-		script.Hash = v.(string)
+		script.Hash = hash
 	}
 	return err
 }
