@@ -102,6 +102,46 @@ func TestMutexAlreadyLocked(t *testing.T) {
 	}
 }
 
+func TestLockContextRetrySurvivesDelayedRelease(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	pool := newMockPoolsGoredisV9(1)[0]
+	rs := New(pool)
+	holder := rs.NewMutex(t.Name())
+	if err := holder.TryLockContext(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	var firstValue string
+	m := rs.NewMutex(t.Name(),
+		WithTries(2),
+		WithGenValueFunc(func() (string, error) {
+			value, err := genValue()
+			if firstValue == "" {
+				firstValue = value
+			}
+			return value, err
+		}),
+		WithRetryDelayFunc(func(int) time.Duration {
+			if ok, err := holder.UnlockContext(ctx); err != nil || !ok {
+				t.Fatalf("holder unlock = (%v, %v), want (true, nil)", ok, err)
+			}
+			return 0
+		}),
+	)
+	if err := m.LockContext(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	if ok, err := m.release(ctx, pool, firstValue); err != nil || ok {
+		t.Errorf("delayed release = (%v, %v), want (false, nil)", ok, err)
+	}
+	if ok, err := m.UnlockContext(ctx); err != nil || !ok {
+		t.Errorf("unlock after retry = (%v, %v), want (true, nil)", ok, err)
+	}
+}
+
 func TestMutexExtend(t *testing.T) {
 	for k, v := range makeCases(8) {
 		t.Run(k, func(t *testing.T) {
