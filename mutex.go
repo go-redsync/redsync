@@ -77,11 +77,6 @@ func (m *Mutex) lockContext(ctx context.Context, tries int) error {
 		ctx = context.Background()
 	}
 
-	value, err := m.genValueFunc()
-	if err != nil {
-		return err
-	}
-
 	var timer *time.Timer
 	for i := range tries {
 		if i != 0 {
@@ -99,6 +94,11 @@ func (m *Mutex) lockContext(ctx context.Context, tries int) error {
 			case <-timer.C:
 				// Fall-through when the delay timer completes.
 			}
+		}
+
+		value, err := m.genValueFunc()
+		if err != nil {
+			return err
 		}
 
 		start := time.Now()
