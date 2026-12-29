@@ -5,19 +5,18 @@ import (
 	"testing"
 	"time"
 
-	"github.com/go-redsync/redsync/v4/redis"
 	goredislib "github.com/redis/go-redis/v9"
 )
 
-// subscribeTo listens on the release channel of name on the server behind the first goredis/v9 test pool.
-func subscribeTo(t *testing.T, name string) *goredislib.PubSub {
+// subscribeTo listens on channel on the server behind the first goredis/v9 test pool.
+func subscribeTo(t *testing.T, channel string) *goredislib.PubSub {
 	t.Helper()
 	client := goredislib.NewClient(&goredislib.Options{
 		Network: "unix",
 		Addr:    servers[GoredisV9Block*ServerPoolSize].Socket(),
 	})
 	t.Cleanup(func() { _ = client.Close() })
-	ps := client.Subscribe(context.Background(), redis.ReleaseChannel(name))
+	ps := client.Subscribe(context.Background(), channel)
 	t.Cleanup(func() { _ = ps.Close() })
 	if _, err := ps.Receive(context.Background()); err != nil { // the subscription is confirmed
 		t.Fatal(err)
@@ -27,10 +26,11 @@ func subscribeTo(t *testing.T, name string) *goredislib.PubSub {
 
 func TestUnlockAnnouncesTheRelease(t *testing.T) {
 	name := "test-announce"
-	ps := subscribeTo(t, name)
+	channel := name + "-released"
+	ps := subscribeTo(t, channel)
 	rs := New(newMockPoolsGoredisV9(1)...)
 
-	with := rs.NewMutex(name, WithNotifyOnRelease())
+	with := rs.NewMutex(name, WithNotifyOnRelease(channel))
 	if err := with.Lock(); err != nil {
 		t.Fatal(err)
 	}
@@ -59,7 +59,8 @@ func TestUnlockAnnouncesTheRelease(t *testing.T) {
 
 func TestUnlockOfSomeoneElsesKeyAnnouncesNothing(t *testing.T) {
 	name := "test-announce-foreign"
-	ps := subscribeTo(t, name)
+	channel := name + "-released"
+	ps := subscribeTo(t, channel)
 	rs := New(newMockPoolsGoredisV9(1)...)
 
 	owner := rs.NewMutex(name)
@@ -67,7 +68,7 @@ func TestUnlockOfSomeoneElsesKeyAnnouncesNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _, _ = owner.Unlock() })
-	other := rs.NewMutex(name, WithNotifyOnRelease(), WithValue("not-the-owner"))
+	other := rs.NewMutex(name, WithNotifyOnRelease(channel), WithValue("not-the-owner"))
 	if ok, _ := other.Unlock(); ok {
 		t.Fatal("unlocked a key that belongs to another value")
 	}
@@ -81,12 +82,13 @@ func TestUnlockOfSomeoneElsesKeyAnnouncesNothing(t *testing.T) {
 	}
 }
 
-func TestCleanUpOfAPartialAcquisitionAnnounces(t *testing.T) {
+func TestCleanUpOfAPartialAcquisitionAnnouncesNothing(t *testing.T) {
 	// Three pools, quorum 2. Two nodes already hold the key (as someone else's, with no expiry), so an attempt
-	// takes only the third, misses the quorum, and gives that node back: a real release, which announces.
+	// takes only the third, misses the quorum, and gives that node back, without announcing it.
 	name := "test-announce-partial"
+	channel := name + "-released"
 	pools := newMockPoolsGoredisV9(3)
-	m := New(pools...).NewMutex(name, WithNotifyOnRelease(), WithTries(1))
+	m := New(pools...).NewMutex(name, WithNotifyOnRelease(channel), WithTries(1))
 	clogPools(pools, 0b110, m) // nodes 1 and 2 hold the key
 	t.Cleanup(func() {
 		for _, pool := range pools[1:] {
@@ -99,13 +101,21 @@ func TestCleanUpOfAPartialAcquisitionAnnounces(t *testing.T) {
 			_ = conn.Close()
 		}
 	})
-	ps := subscribeTo(t, name) // listens on node 0's server, the one the attempt will take and give back
+	ps := subscribeTo(t, channel) // listens on node 0's server, the one the attempt will take and give back
 	if err := m.TryLock(); err == nil {
 		t.Fatal("the quorum cannot be reached: want an error")
 	}
 	select {
 	case <-ps.Channel():
-	case <-time.After(2 * time.Second):
-		t.Fatal("giving back a node that was taken did not announce the release")
+		t.Fatal("announced the clean-up of a failed attempt")
+	case <-time.After(300 * time.Millisecond):
+	}
+	conn, err := pools[0].Get(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	if value, err := conn.Get(name); err != nil || value != "" {
+		t.Fatalf("node 0 was not given back: %q %v", value, err)
 	}
 }

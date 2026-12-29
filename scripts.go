@@ -34,8 +34,7 @@ var touchScript = redis.NewScript(1, `
 // deleteAndNotifyScript is deleteScript that also publishes an empty message on the channel named ARGV[2] when
 // it deletes, in the same script, so the release and its announcement are atomic.
 //
-// KEYS[1] is the key; ARGV[1] is the owner value; ARGV[2] is the channel name, redis.ReleaseChannel of the key's
-// name.
+// KEYS[1] is the key; ARGV[1] is the owner value; ARGV[2] is the channel name.
 var deleteAndNotifyScript = redis.NewScript(1, `
 	local val = redis.call("GET", KEYS[1])
 	if val == ARGV[1] then
