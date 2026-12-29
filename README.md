@@ -67,6 +67,14 @@ func main() {
 }
 ```
 
+## Announcing a release
+
+This option helps a caller that writes its own retry loop. The retry loop of redsync itself (`Lock`, `LockContext`) is unchanged: it does not use it.
+
+`WithNotifyOnRelease()` makes `Unlock` publish an empty message on the channel `redis.ReleaseChannel(name)`, in the same Lua script that deletes the key. It publishes only when the script actually deletes the key: an unlock of a key that belongs to another value, or has already expired, announces nothing. The script announces whenever it actually deletes the key, which includes the clean-up of a failed `Lock` attempt that had taken a minority of nodes (several pools): the waiters are woken to try again at once, so a waiter that listens should add jitter or a small random delay before retrying. The holder must use the option for waiters to hear it. If your Redis uses ACLs, it needs PUBLISH permission on `redsync:released:*`; a denied PUBLISH makes the unlock script fail.
+
+A waiter should subscribe to the channel BEFORE it checks the lock again, so that a release between the check and the subscription is not missed. It should also keep a timer, because announcements are lost when a connection drops, and a holder that crashes announces nothing.
+
 ## Contributing
 
 Contributions are welcome.
