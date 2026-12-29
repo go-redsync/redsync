@@ -67,6 +67,24 @@ func main() {
 }
 ```
 
+## Reporting the lease of a taken lock
+
+This option helps a caller that writes its own retry loop. The retry loop of redsync itself (`Lock`, `LockContext`) is unchanged: it does not use it.
+
+`WithTTLOnTaken()` makes a failed acquire report how much lease the lock has left. The acquire is then one Lua script instead of `SET NX`. `ErrTaken.TTLs` holds the remaining lease of each taken node, in the order of `ErrTaken.Nodes` (`ErrNodeTaken.TTL` is the lease of one node). It is nil when the option is off, and also when any one taken node did not report a lease (for example, a key without an expiry), even if the others did.
+
+```go
+mutex := rs.NewMutex("name", redsync.WithTTLOnTaken(), redsync.WithTries(1))
+if err := mutex.TryLock(); err != nil {
+	var taken *redsync.ErrTaken
+	if errors.As(err, &taken) && len(taken.TTLs) > 0 {
+		// The lock is held; the earliest lease ends in slices.Min(taken.TTLs).
+		wait := slices.Min(taken.TTLs)
+		_ = wait
+	}
+}
+```
+
 ## Contributing
 
 Contributions are welcome.
