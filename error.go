@@ -3,6 +3,7 @@ package redsync
 import (
 	"errors"
 	"fmt"
+	"time"
 )
 
 // ErrFailed is the error resulting if Redsync fails to acquire the lock after
@@ -19,6 +20,10 @@ var ErrLockAlreadyExpired = errors.New("redsync: failed to unlock, lock was alre
 // ErrTaken happens when the lock is already taken in a quorum on nodes.
 type ErrTaken struct {
 	Nodes []int
+	// TTLs is the remaining lease of the lock on each taken node, in the order of Nodes. It is all-or-nothing:
+	// it is nil when the mutex was not created WithTTLOnTaken, and also when any one taken node did not report a
+	// lease (the key has no expiry), even if the others did; the per-node value is ErrNodeTaken.TTL.
+	TTLs []time.Duration
 }
 
 func (err ErrTaken) Error() string {
@@ -29,6 +34,9 @@ func (err ErrTaken) Error() string {
 // the cluster's nodes
 type ErrNodeTaken struct {
 	Node int
+	// TTL is the remaining lease of the lock on the node. It is nil when the node did not report it (see
+	// ErrTaken.TTLs).
+	TTL *time.Duration
 }
 
 func (err ErrNodeTaken) Error() string {
