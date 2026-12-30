@@ -33,6 +33,8 @@ type Mutex struct {
 	failFast      bool
 	setNXOnExtend bool
 
+	releaseChannel string // where Unlock announces the release; empty means no announcement
+
 	pools []redis.Pool
 }
 
@@ -124,7 +126,7 @@ func (m *Mutex) lockContext(ctx context.Context, tries int) error {
 			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Duration(int64(float64(m.expiry)*m.timeoutFactor)))
 			defer cancel()
 			return m.actOnPoolsAsync(func(pool redis.Pool) (bool, error) {
-				return m.release(ctx, pool, value)
+				return m.release(ctx, pool, value, "") // the clean-up of a failed attempt is not announced
 			})
 		}()
 		if i == tries-1 && err != nil {
@@ -143,7 +145,7 @@ func (m *Mutex) Unlock() (bool, error) {
 // UnlockContext unlocks m and returns the status of unlock.
 func (m *Mutex) UnlockContext(ctx context.Context) (bool, error) {
 	n, err := m.actOnPoolsAsync(func(pool redis.Pool) (bool, error) {
-		return m.release(ctx, pool, m.value)
+		return m.release(ctx, pool, m.value, m.releaseChannel)
 	})
 	if n < m.quorum {
 		return false, err
@@ -233,13 +235,18 @@ func (m *Mutex) acquire(ctx context.Context, pool redis.Pool, value string) (boo
 	return reply, nil
 }
 
-func (m *Mutex) release(ctx context.Context, pool redis.Pool, value string) (bool, error) {
+func (m *Mutex) release(ctx context.Context, pool redis.Pool, value, channel string) (bool, error) {
 	conn, err := pool.Get(ctx)
 	if err != nil {
 		return false, err
 	}
 	defer conn.Close()
-	status, err := conn.Eval(deleteScript, m.name, value)
+	var status any
+	if channel == "" {
+		status, err = conn.Eval(deleteScript, m.name, value)
+	} else {
+		status, err = conn.Eval(deleteAndNotifyScript, m.name, value, channel)
+	}
 	if err != nil {
 		return false, err
 	}
